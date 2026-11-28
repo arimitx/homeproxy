@@ -404,6 +404,8 @@ chain homeproxy_mangle_lanac {
 	{% endif %}
 	meta iifname != lo udp dport 53 counter return
 	meta mark {{ self_mark }} counter return
+	{# Router-originated UDP returns on loopback after policy routing in OUTPUT. #}
+	iifname lo fib saddr type local fib daddr type != local counter goto homeproxy_mangle_prerouting
 
 	{% if (control_info.lan_proxy_mode === 'listed_only'): %}
 	{% if (!isEmpty(control_info.lan_proxy_ipv4_ips)): %}
