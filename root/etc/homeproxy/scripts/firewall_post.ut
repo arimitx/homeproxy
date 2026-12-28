@@ -277,6 +277,8 @@ chain homeproxy_redirect_proxy_port {
 }
 
 chain homeproxy_redirect_lanac {
+	{# Leave connections to router services under the normal input policy. #}
+	fib daddr type local counter return
 	{% if (control_info.listen_interfaces): %}
 	meta iifname != {{ array_to_nftarr(control_info.listen_interfaces) }} counter return
 	{% endif %}
@@ -399,6 +401,8 @@ chain homeproxy_mangle_mark {
 }
 
 chain homeproxy_mangle_lanac {
+	{# Keep replies to local sockets out of TPROXY, including those on lo. #}
+	fib daddr type local counter return
 	{% if (control_info.listen_interfaces): %}
 	meta iifname != {{ array_to_nftarr(uniq([...control_info.listen_interfaces, ...['lo']])) }} counter return
 	{% endif %}
@@ -546,6 +550,8 @@ chain mangle_output {
 {# TUN #}
 {% if (match(proxy_mode, /tun/)): %}
 chain homeproxy_mangle_lanac {
+	{# Skip TUN marking and QUIC rejection for traffic to router services. #}
+	fib daddr type local counter return
 	iifname {{ tun_name }} counter return
 	udp dport 53 counter return
 
