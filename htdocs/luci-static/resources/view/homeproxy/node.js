@@ -1452,11 +1452,18 @@ return view.extend({
 			for (let i in subnodes)
 				uci.remove(data[0], subnodes[i]);
 
-			if (subnodes.includes(uci.get(data[0], 'config', 'main_node')))
-				uci.set(data[0], 'config', 'main_node', 'nil');
-
-			if (subnodes.includes(uci.get(data[0], 'config', 'main_udp_node')))
-				uci.set(data[0], 'config', 'main_udp_node', 'nil');
+			/* Group rows keep their IDs so a returning subscription can restore them. */
+			const removed = new Set(subnodes);
+			for (const prefix of ['main', 'main_udp']) {
+				const key = prefix + '_node', pool = prefix + '_urltest_nodes';
+				const selected = uci.get(data[0], 'config', key);
+				const members = L.toArray(uci.get(data[0], 'config', pool));
+				const remaining = members.filter(id => !removed.has(id));
+				if (members.length !== remaining.length)
+					uci.set(data[0], 'config', pool, remaining.length ? remaining : null);
+				if (removed.has(selected) || (selected === 'urltest' && !remaining.length))
+					uci.set(data[0], 'config', key, 'nil');
+			}
 
 			this.inputtitle = _('%s nodes removed').format(subnodes.length);
 			this.readonly = true;

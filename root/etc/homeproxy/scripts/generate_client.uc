@@ -7,10 +7,12 @@
 
 'use strict';
 
-import { readfile, writefile } from 'fs';
+import { readfile, stat, writefile } from 'fs';
 import { isnan } from 'math';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import { getRoutingPolicy } from 'routing_policy';
+import { getGroupRules, getGroupRulesetURL } from 'group_rules';
 
 import {
 	isEmpty, parseURL, strToBool, strToInt, strToTime,
@@ -42,9 +44,11 @@ const uciroutingsetting = 'routing',
 const ucinode = 'node';
 const uciruleset = 'ruleset';
 
-const routing_mode = uci.get(uciconfig, ucimain, 'routing_mode') || 'bypass_mainland_china';
+const policy = getRoutingPolicy(uci);
+const routing_mode = policy.mode;
+const bypass_china = routing_mode === 'bypass_mainland_china';
 const enhanced_dns = routing_mode !== 'custom' && uci.get(uciconfig, ucimain, 'enhanced_dns') === '1';
-const china_dns_tag = routing_mode === 'bypass_mainland_china' && !enhanced_dns ? 'china-dns' : 'default-dns';
+const china_dns_tag = bypass_china && !enhanced_dns ? 'china-dns' : 'default-dns';
 
 const wan_dns_servers = ubus.call('network.interface', 'status', {'interface': 'wan'})?.['dns-server'] || [];
 let wan_dns = wan_dns_servers[0];
@@ -66,6 +70,9 @@ if (routing_mode !== 'custom') {
 	main_node = uci.get(uciconfig, ucimain, 'main_node') || 'nil';
 	main_udp_node = uci.get(uciconfig, ucimain, 'main_udp_node') || 'nil';
 	dedicated_udp_node = !isEmpty(main_udp_node) && !(main_udp_node in ['same', main_node]);
+	/* Main and Main UDP have separate URLTest pools even when both use URLTest. */
+	if (bypass_china && main_udp_node === 'urltest')
+		dedicated_udp_node = true;
 
 	dns_server = uci.get(uciconfig, ucimain, 'dns_server') || (enhanced_dns ? '8.8.8.8' : null);
 	if (isEmpty(dns_server) || dns_server === 'wan')
@@ -110,6 +117,8 @@ if (routing_mode !== 'custom') {
 const proxy_mode = uci.get(uciconfig, ucimain, 'proxy_mode') || 'redirect_tproxy',
       default_interface = uci.get(uciconfig, ucicontrol, 'bind_interface');
 
+const group_rules = policy.groups ? getGroupRules(uci, policy.udp) : [];
+
 const mixed_port = uci.get(uciconfig, uciinfra, 'mixed_port') || '5330';
 
 let self_mark, redirect_port, tproxy_port, tun_name,
@@ -121,10 +130,10 @@ if (routing_mode === 'custom')
 else
 	udp_timeout = uci.get(uciconfig, 'infra', 'udp_timeout');
 
-if (match(proxy_mode, /redirect/)) {
+if (match(proxy_mode, /redirect/) || (bypass_china && match(proxy_mode, /tun/)))
 	self_mark = uci.get(uciconfig, 'infra', 'self_mark') || '100';
+if (match(proxy_mode, /redirect/))
 	redirect_port = uci.get(uciconfig, 'infra', 'redirect_port') || '5331';
-}
 if (match(proxy_mode, /tproxy/))
 	if (main_udp_node !== 'nil' || routing_mode === 'custom')
 		tproxy_port = uci.get(uciconfig, 'infra', 'tproxy_port') || '5332';
@@ -217,6 +226,7 @@ function generate_endpoint(node) {
 		type: node.type,
 		tag: 'cfg-' + node['.name'] + '-out',
 		address: node.wireguard_local_address,
+		routing_mark: bypass_china ? strToInt(self_mark) : null,
 		mtu: strToInt(node.wireguard_mtu),
 		private_key: node.wireguard_private_key,
 		peers: (node.type === 'wireguard') ? [
@@ -511,7 +521,7 @@ if (!isEmpty(main_node)) {
 			...parse_dnsserver(china_dns_server)
 		});
 
-	if (enhanced_dns || routing_mode === 'bypass_mainland_china') {
+	if (enhanced_dns || bypass_china) {
 		if (length(proxy_domain_list))
 			push(config.dns.rules, {
 				rule_set: 'proxy-domain',
@@ -545,7 +555,7 @@ if (!isEmpty(main_node)) {
 					disable_cache: true
 				});
 		}
-	} else if (routing_mode === 'bypass_mainland_china') {
+	} else if (bypass_china) {
 		push(config.dns.rules, {
 			type: 'logical',
 			mode: 'and',
@@ -672,7 +682,7 @@ if (match(proxy_mode, /redirect/))
 		listen: '::',
 		listen_port: int(redirect_port)
 	});
-if (match(proxy_mode, /tproxy/))
+if (tproxy_port)
 	push(config.inbounds, {
 		type: 'tproxy',
 		tag: 'tproxy-in',
@@ -713,6 +723,26 @@ config.outbounds = [
 	}
 ];
 
+/* Reuse the same tag when a group also selects Main, Main UDP or a URLTest member. */
+function node_tag(id) {
+	if (bypass_china) {
+		if (id === main_node)
+			return 'main-out';
+		if (id === main_udp_node && dedicated_udp_node)
+			return 'main-udp-out';
+	}
+	return 'cfg-' + id + '-out';
+}
+
+/* SOCKS4 can still carry UDP when the server supports UDP over TCP. */
+function supports_group_udp(id) {
+	const type = uci.get(uciconfig, id, 'type');
+	if (type in ['http', 'ssh', 'shadowtls'])
+		return false;
+	return type !== 'socks' || !(uci.get(uciconfig, id, 'socks_version') in ['4', '4a']) ||
+		uci.get(uciconfig, id, 'udp_over_tcp') === '1';
+}
+
 /* Main outbounds */
 if (!isEmpty(main_node)) {
 	let urltest_nodes = [];
@@ -725,7 +755,7 @@ if (!isEmpty(main_node)) {
 		push(config.outbounds, {
 			type: 'urltest',
 			tag: 'main-out',
-			outbounds: map(main_urltest_nodes, (k) => `cfg-${k}-out`),
+			outbounds: map(main_urltest_nodes, node_tag),
 			interval: strToTime(main_urltest_interval),
 			tolerance: strToInt(main_urltest_tolerance),
 			idle_timeout: (strToInt(main_urltest_interval) > 1800) ? `${main_urltest_interval * 2}s` : null,
@@ -750,7 +780,7 @@ if (!isEmpty(main_node)) {
 		push(config.outbounds, {
 			type: 'urltest',
 			tag: 'main-udp-out',
-			outbounds: map(main_udp_urltest_nodes, (k) => `cfg-${k}-out`),
+			outbounds: map(main_udp_urltest_nodes, node_tag),
 			interval: strToTime(main_udp_urltest_interval),
 			tolerance: strToInt(main_udp_urltest_tolerance),
 			idle_timeout: (strToInt(main_udp_urltest_interval) > 1800) ? `${main_udp_urltest_interval * 2}s` : null,
@@ -767,6 +797,25 @@ if (!isEmpty(main_node)) {
 		}
 	}
 
+	if (bypass_china) {
+		for (let rule in group_rules) {
+			if (rule.outbound)
+				continue;
+			if (uci.get(uciconfig, rule.node) !== ucinode) {
+				warn(sprintf('Group %s: node %s is unavailable, using fallback.\n', rule.name, rule.node));
+				continue;
+			}
+			if (rule.network !== 'tcp' && !supports_group_udp(rule.node)) {
+				warn(sprintf('Group %s: node %s is TCP-only, using UDP fallback.\n', rule.name, rule.node));
+				if (rule.network === 'udp')
+					continue;
+				rule.udp_fallback = true;
+			}
+			rule.outbound = node_tag(rule.node);
+			push(urltest_nodes, rule.node);
+		}
+		urltest_nodes = filter(uniq(urltest_nodes), (id) => id !== main_node && id !== main_udp_node);
+	}
 	for (let i in urltest_nodes) {
 		const urltest_node = uci.get_all(uciconfig, i) || {};
 		if (urltest_node.type === 'wireguard') {
@@ -852,6 +901,75 @@ config.route = {
 	default_interface: (default_interface !== "auto") ? default_interface : null
 };
 
+/* Share built-in sets between DNS and routing, even when Enhanced DNS is toggled. */
+const builtin_tags = {
+	'geoip-cn': 'geoip-cn',
+	'geosite-geolocation-cn': 'geosite-cn',
+	'geosite-geolocation-!cn': 'geosite-noncn'
+};
+
+function add_remote_set(name, group) {
+	const tag = builtin_tags[name] || 'group-' + name;
+	const url = getGroupRulesetURL(name);
+	for (let entry in config.route.rule_set) {
+		if (entry.tag !== tag)
+			continue;
+		if (entry.type !== 'remote' || entry.format !== 'binary' || entry.url !== url)
+			die(`Conflicting definitions for rule set ${tag}`);
+		return entry.tag;
+	}
+
+	push(config.route.rule_set, {
+		type: 'remote',
+		tag,
+		format: 'binary',
+		url,
+		download_detour: 'main-out',
+		update_interval: group ? '24h' : null
+	});
+	return tag;
+}
+
+function route_to_fallback(tag, network) {
+	if (dedicated_udp_node && network !== 'tcp') {
+		push(config.route.rules, { rule_set: tag, network: 'udp', action: 'route', outbound: 'main-udp-out' });
+		if (network === 'udp')
+			return;
+	}
+	push(config.route.rules, { rule_set: tag, network, action: 'route', outbound: 'main-out' });
+}
+
+function add_group_routes() {
+	/* Direct Domain List is first, then Proxy Domain List, then the visible table.
+	 * Reuse the same inline sets as DNS without matching other names on a shared IP. */
+	if (length(proxy_domain_list))
+		route_to_fallback('proxy-domain');
+
+	/* Resolve mixed-in once per protocol, before its first applicable IP rule.
+	 * Transparent connections already have a destination IP. */
+	let unresolved = ['tcp', 'udp'];
+	for (let rule in group_rules) {
+		const network = rule.network === 'both' ? null : rule.network;
+		if (match(rule.ruleset, /^geoip-/) && length(unresolved) && (!network || network in unresolved)) {
+			const resolve_network = network || (length(unresolved) === 1 ? unresolved[0] : null);
+			push(config.route.rules, { inbound: 'mixed-in', network: resolve_network, action: 'resolve' });
+			unresolved = network ? filter(unresolved, (n) => n !== network) : [];
+		}
+
+		const tag = add_remote_set(rule.ruleset, true);
+		if (!rule.outbound) {
+			route_to_fallback(tag, network);
+			continue;
+		}
+		if (rule.udp_fallback)
+			route_to_fallback(tag, 'udp');
+		push(config.route.rules, {
+			rule_set: tag, network: rule.udp_fallback ? 'tcp' : network,
+			action: 'route', outbound: rule.outbound
+		});
+	}
+}
+
 /* Routing rules */
 if (!isEmpty(main_node)) {
 	/* Avoid DNS loop */
@@ -868,16 +986,6 @@ if (!isEmpty(main_node)) {
 			action: 'route',
 			outbound: 'direct-out'
 		});
-
-	/* Main UDP out */
-	if (dedicated_udp_node)
-		push(config.route.rules, {
-			network: 'udp',
-			action: 'route',
-			outbound: 'main-udp-out'
-		});
-
-	config.route.final = 'main-out';
 
 	/* Rule set */
 	/* Direct list */
@@ -904,21 +1012,9 @@ if (!isEmpty(main_node)) {
 			]
 		});
 
-	if (enhanced_dns || routing_mode === 'bypass_mainland_china') {
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geoip-cn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/1715173329/IPCIDR-CHINA@rule-set/cn.srs',
-			download_detour: 'main-out'
-		});
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geosite-cn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/1715173329/sing-geosite@rule-set-unstable/geosite-geolocation-cn.srs',
-			download_detour: 'main-out'
-		});
+	if (enhanced_dns || bypass_china) {
+		add_remote_set('geoip-cn');
+		add_remote_set('geosite-geolocation-cn');
 	}
 	if (enhanced_dns) {
 		if (length(gfw_domain_list))
@@ -927,15 +1023,22 @@ if (!isEmpty(main_node)) {
 				tag: 'gfw-list',
 				rules: [{ domain_suffix: gfw_domain_list }]
 			});
-	} else if (routing_mode === 'bypass_mainland_china') {
-		push(config.route.rule_set, {
-			type: 'remote',
-			tag: 'geosite-noncn',
-			format: 'binary',
-			url: 'https://fastly.jsdelivr.net/gh/1715173329/sing-geosite@rule-set-unstable/geosite-geolocation-!cn.srs',
-			download_detour: 'main-out'
-		});
+	} else if (bypass_china) {
+		add_remote_set('geosite-geolocation-!cn');
 	}
+
+	if (length(group_rules))
+		add_group_routes();
+
+	/* Main UDP out */
+	if (dedicated_udp_node)
+		push(config.route.rules, {
+			network: 'udp',
+			action: 'route',
+			outbound: 'main-udp-out'
+		});
+
+	config.route.final = 'main-out';
 
 	if (isEmpty(config.route.rule_set))
 		config.route.rule_set = null;
@@ -1012,11 +1115,11 @@ if (!isEmpty(main_node)) {
 /* Routing rules end */
 
 /* Experimental start */
-if (enhanced_dns || routing_mode in ['bypass_mainland_china', 'custom']) {
+if (enhanced_dns || bypass_china || routing_mode === 'custom') {
 	config.experimental = {
 		cache_file: {
 			enabled: true,
-			path: RUN_DIR + '/cache.db',
+			path: RUN_DIR + (policy.groups ? '/group-cache.db' : '/cache.db'),
 			store_rdrc: strToBool(cache_file_store_rdrc),
 			rdrc_timeout: strToTime(cache_file_rdrc_timeout),
 		}
@@ -1025,4 +1128,35 @@ if (enhanced_dns || routing_mode in ['bypass_mainland_china', 'custom']) {
 /* Experimental end */
 
 system('mkdir -p ' + RUN_DIR);
-writefile(RUN_DIR + '/sing-box-c.json', sprintf('%.J\n', removeBlankAttrs(config)));
+/* The live instance keeps its cache locked until stop. On a change of
+ * remote sets, let sing-box validate and populate a separate cache before
+ * taking it down. A restart with no live instance can reuse its own cache. */
+const preparing = policy.groups && ARGV[0] === 'prepare';
+if (preparing) {
+	const live = readfile(RUN_DIR + '/sing-box-c.json');
+	const previous = live ? json(live) : null;
+	const previous_sets = previous?.route?.rule_set || [];
+
+	const cache = config.experimental.cache_file.path;
+	const identity = (set) => sprintf('%J', [set.tag, set.format, set.url]);
+	const known = map(previous_sets, identity);
+	const new_sets = filter(config.route.rule_set, (set) => set.url && !(identity(set) in known));
+	if (previous?.experimental?.cache_file?.path !== cache || !stat(cache)?.size || length(new_sets)) {
+		const probe = {
+			...config,
+			inbounds: [],
+			ntp: null,
+			log: { level: 'info' },
+			experimental: { cache_file: {
+				enabled: true,
+				path: live ? RUN_DIR + '/group-cache.next.db' : cache
+			} }
+		};
+		if (!writefile(RUN_DIR + '/group-check.json', sprintf('%J', removeBlankAttrs(probe))))
+			die('Failed to write rule-set configuration.');
+	}
+}
+
+const output = preparing ? '/sing-box-c.next.json' : '/sing-box-c.json';
+if (!writefile(RUN_DIR + output, sprintf('%.J\n', removeBlankAttrs(config))))
+	die('Failed to write client configuration.');

@@ -38,6 +38,183 @@ const callWriteDomainList = rpc.declare({
 	expect: { '': {} }
 });
 
+function addGroupRules(control, routing, nodes) {
+	control.tab('group_rules', _('Group Rules'));
+	const option = control.taboption('group_rules', form.SectionValue, '_group_rules', form.GridSection, 'group_rule');
+	option.depends({'homeproxy.config.routing_mode': 'bypass_mainland_china', 'homeproxy.config.group_rules_enabled': '1'});
+	option.retain = true;
+
+	const grid = option.subsection;
+	grid.anonymous = true;
+	grid.addremove = true;
+	grid.sortable = true;
+	grid.rowcolors = true;
+	grid.nodescriptions = true;
+	grid.modaltitle = _('Group rule');
+	grid.addbtntitle = _('Add a group rule');
+	grid.description = _('The firewall bypasses mainland IPs before group matching. Existing proxy exceptions still apply. Groups only select an outbound for traffic that reaches sing-box.') + '<br/>' +
+		_('Sing-box checks the Direct Domain List, then the Proxy Domain List, then the first enabled rule matching the protocol and rule set. GeoSite requires a visible host name.') + '<br/>' +
+		_('UDP routing is selected when a session starts. Other destinations using the same source IP and port may share that route.');
+
+	grid.cfgsections = function() {
+		const rules = uci.sections('homeproxy', 'group_rule');
+		/* Keep UCI order for ties and put unnumbered rows last. */
+		rules.sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER));
+		return rules.map(rule => rule['.name']);
+	};
+
+	function setPriorities(ids) {
+		ids.forEach((sid, i) => {
+			const priority = String(i + 1);
+			if (uci.get('homeproxy', sid, 'priority') !== priority)
+				uci.set('homeproxy', sid, 'priority', priority);
+		});
+	}
+
+	/* Scope LuCI's drag and touch moves to this grid, leaving UCI section order alone. */
+	grid.map = Object.create(grid.map);
+	grid.map.data = Object.create(grid.map.data);
+	grid.map.data.move = function(config, sid, target, after) {
+		const ids = grid.cfgsections();
+		if (sid === target || !ids.includes(sid) || !ids.includes(target))
+			return false;
+		ids.splice(ids.indexOf(sid), 1);
+		ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, sid);
+		setPriorities(ids);
+		return true;
+	};
+
+	/* The locked footer never participates in drag-and-drop or UCI ordering. */
+	const fallback = E('span');
+	const protocols = E('span');
+	function updateFallback() {
+		const get = key => routing.formvalue('config', key) ?? uci.get('homeproxy', 'config', key);
+		const label = id => id === 'urltest' ? _('URLTest') : nodes[id] || _('Disable');
+		const main = get('main_node'), udp = get('main_udp_node');
+		const hasUDP = get('proxy_mode') !== 'redirect' && udp && udp !== 'nil';
+		protocols.textContent = hasUDP ? _('TCP and UDP') : _('TCP');
+		fallback.textContent = _('Main node') + ' · ' + label(main);
+		if (hasUDP && udp !== 'same' && (udp !== main || udp === 'urltest'))
+			fallback.textContent += ' / ' + _('Main UDP node') + ' · ' + label(udp);
+	}
+	for (const field of routing.children)
+		if (['main_node', 'main_udp_node', 'proxy_mode'].includes(field.option))
+			field.onchange = updateFallback;
+	grid.renderContents = function(ids, rows) {
+		const section = form.GridSection.prototype.renderContents.call(this, ids, rows);
+		updateFallback();
+		const cells = [_('Fallback'), _('All remaining traffic'), protocols, fallback, _('Yes'), _('Locked')];
+		section.querySelector('table').appendChild(E('tfoot', { 'class': 'tfoot cbi-section-tfoot' }, [
+			E('tr', { 'class': 'tr cbi-section-table-footer' }, cells.map((cell, i) =>
+				E('td', { 'class': 'td', 'data-title': this.children[i]?.title }, [cell])))
+		]));
+		return section;
+	};
+
+	const reserved = ['fallback', _('Fallback').toLowerCase()];
+	let field = grid.option(form.Value, 'name', _('Name'));
+	field.rmempty = false;
+	field.validate = function(sid, value) {
+		const name = value.trim().toLowerCase();
+		if (!name || value !== value.trim() || /[\x00-\x1f\x7f]/.test(value) || reserved.includes(name) ||
+		    uci.sections('homeproxy', 'group_rule').some(rule => rule['.name'] !== sid && rule.name?.toLowerCase() === name))
+			return _('Enter a unique group name without leading or trailing spaces.');
+		return true;
+	};
+
+	field = grid.option(form.Value, 'ruleset', _('Rule set'), _('Use geoip-us for US IP addresses or geosite-2ch for 2ch domains. Omit the .srs extension. Sing-box checks new rule sets on Apply. See the HomeProxy log under Service Status for errors.'));
+	field.placeholder = 'geosite-2ch';
+	field.rmempty = false;
+	field.validate = function(sid, value) {
+		return /^(geoip|geosite)-[a-z0-9!@-]{1,96}$/.test(value) || _('Enter a rule-set name such as geoip-us or geosite-2ch.');
+	};
+	field.textvalue = function(sid) {
+		const stem = this.cfgvalue(sid);
+		const network = uci.get('homeproxy', sid, 'network') || 'tcp';
+		const duplicate = uci.sections('homeproxy', 'group_rule').some(rule =>
+			rule['.name'] !== sid && rule.enabled !== '0' && rule.ruleset === stem &&
+			(network === 'both' || rule.network === 'both' || (rule.network || 'tcp') === network));
+		if (duplicate && uci.get('homeproxy', sid, 'enabled') !== '0')
+			return E('span', [stem, E('br'), E('em', [_('Duplicate rule set. The first enabled rule for each protocol wins.')])]);
+		return form.Value.prototype.textvalue.call(this, sid);
+	};
+
+	field = grid.option(form.ListValue, 'network', _('Protocol'));
+	field.value('tcp', _('TCP'));
+	field.value('udp', _('UDP'));
+	field.value('both', _('TCP and UDP'));
+	field.default = 'tcp';
+	field.rmempty = false;
+	field.forcewrite = true;
+	field.textvalue = function(sid) {
+		const index = this.keylist.indexOf(this.cfgvalue(sid) ?? this.default);
+		return index >= 0 ? this.vallist[index] : form.ListValue.prototype.textvalue.call(this, sid);
+	};
+
+	const targets = new Map([['direct-out', _('Direct')]]);
+	for (const id in nodes)
+		if (!['nil', 'same', 'urltest'].includes(id))
+			targets.set(id, nodes[id]);
+
+	field = grid.option(form.ListValue, 'node', _('Outbound'));
+	field.rmempty = false;
+	field.value('', _('Select an outbound'));
+	for (const [id, label] of targets)
+		field.value(id, label);
+	/* Keep a temporarily unavailable subscription target selectable only on its own row. */
+	function missingNode(sid) {
+		const id = uci.get('homeproxy', sid, 'node');
+		return id && !targets.has(id) && !['nil', 'same', 'urltest'].includes(id) &&
+			/^[A-Za-z0-9_]+$/.test(id) && !uci.get('homeproxy', id) ? id : null;
+	}
+	grid.addModalOptions = function(section, sid) {
+		const id = missingNode(sid);
+		if (id) {
+			const node = section.children.find(opt => opt.option === 'node');
+			/* LuCI's modal clone shares the original list arrays. */
+			node.keylist = node.keylist.slice();
+			node.vallist = node.vallist.slice();
+			node.value(id, _('Missing node. Using fallback.'));
+		}
+	};
+	field.validate = (sid, id) => targets.has(id) || (id && id === missingNode(sid)) || _('Select an outbound');
+	field.textvalue = function(sid) {
+		const node = targets.get(this.cfgvalue(sid));
+		return node ? E('span', [node]) : E('em', [_('Missing node. Using fallback.')]);
+	};
+
+	field = grid.option(form.Flag, 'enabled', _('Enable'));
+	field.default = field.enabled;
+	field.rmempty = false;
+
+	/* Refresh just the grid so unsaved routing and access control edits survive. */
+	async function saveGrid() {
+		await uci.save();
+		await grid.load();
+		grid.map.root.querySelector('#cbi-homeproxy-group_rule').replaceWith(await grid.render());
+	}
+
+	grid.handleRemove = async function(sid) {
+		uci.remove('homeproxy', sid);
+		setPriorities(this.cfgsections());
+		return saveGrid();
+	};
+
+	/* Validate the complete modal before staging any of its fields. */
+	grid.handleModalSave = async function(modal, ev) {
+		const sid = modal.section, section = modal.children[0];
+		modal.checkDepends();
+		if (section.children.some(opt => !opt.isValid(sid)))
+			return;
+
+		await modal.parse();
+		if (this.map.addedSection === sid)
+			setPriorities(this.cfgsections());
+		await saveGrid();
+		return this.handleModalCancel(modal, ev, true);
+	};
+}
+
 function getServiceStatus() {
 	return L.resolveDefault(callServiceList('homeproxy'), {}).then((res) => {
 		let isRunning = false;
@@ -271,6 +448,13 @@ return view.extend({
 			if (section_id && value === 'custom')
 				this.map.save(null, true);
 		}
+
+		o = s.taboption('routing', form.Flag, 'group_rules_enabled', _('Group Rules'),
+			_('Choose outbounds under Access Control → Group Rules. Turning this off keeps your saved rules.'));
+		o.depends('routing_mode', 'bypass_mainland_china');
+		o.default = o.disabled;
+		o.rmempty = false;
+		o.retain = true;
 
 		o = s.taboption('routing', form.Value, 'routing_port', _('Routing ports'),
 			_('Specify target ports to be proxied. Multiple ports must be separated by commas.'));
@@ -1543,6 +1727,7 @@ return view.extend({
 			return true;
 		}
 		/* Direct domain list end */
+		addGroupRules(ss, s, proxy_nodes);
 		/* ACL settings end */
 
 		return m.render();

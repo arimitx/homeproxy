@@ -257,9 +257,8 @@ msgstr ""
 msgid "Bind interface"
 msgstr ""
 
-#: htdocs/luci-static/resources/view/homeproxy/client.js:1404
-msgid ""
-"Bind outbound traffic to specific interface. Leave empty to auto detect."
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1599
+msgid "Bind outbound traffic to specific interface. Set <code>auto</code> to auto detect."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/homeproxy/client.js:612
@@ -3038,4 +3037,85 @@ msgstr ""
 
 #: htdocs/luci-static/resources/homeproxy.js:328
 msgid "valid uuid"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:54
+msgid "Add a group rule"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "All remaining traffic"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:449
+msgid "Choose outbounds under Access Control → Group Rules. Turning this off keeps your saved rules."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:138
+msgid "Duplicate rule set. The first enabled rule for each protocol wins."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:129
+msgid "Enter a rule-set name such as geoip-us or geosite-2ch."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:121
+msgid "Enter a unique group name without leading or trailing spaces."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:125
+msgid "Use geoip-us for US IP addresses or geosite-2ch for 2ch domains. Omit the .srs extension. Sing-box checks new rule sets on Apply. See the HomeProxy log under Service Status for errors."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+#: htdocs/luci-static/resources/view/homeproxy/client.js:114
+msgid "Fallback"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:42
+#: htdocs/luci-static/resources/view/homeproxy/client.js:448
+msgid "Group Rules"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:53
+msgid "Group rule"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "Locked"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:173
+#: htdocs/luci-static/resources/view/homeproxy/client.js:179
+msgid "Missing node. Using fallback."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:115
+msgid "Name"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:157
+#: htdocs/luci-static/resources/view/homeproxy/client.js:176
+msgid "Select an outbound"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:56
+msgid "Sing-box checks the Direct Domain List, then the Proxy Domain List, then the first enabled rule matching the protocol and rule set. GeoSite requires a visible host name."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:95
+#: htdocs/luci-static/resources/view/homeproxy/client.js:145
+msgid "TCP and UDP"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:55
+msgid "The firewall bypasses mainland IPs before group matching. Existing proxy exceptions still apply. Groups only select an outbound for traffic that reaches sing-box."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:57
+msgid "UDP routing is selected when a session starts. Other destinations using the same source IP and port may share that route."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "Yes"
 msgstr ""

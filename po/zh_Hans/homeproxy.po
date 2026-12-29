@@ -268,10 +268,9 @@ msgstr "二进制文件"
 msgid "Bind interface"
 msgstr "绑定接口"
 
-#: htdocs/luci-static/resources/view/homeproxy/client.js:1404
-msgid ""
-"Bind outbound traffic to specific interface. Leave empty to auto detect."
-msgstr "绑定出站流量至指定端口。留空自动检测。"
+#: htdocs/luci-static/resources/view/homeproxy/client.js:1599
+msgid "Bind outbound traffic to specific interface. Set <code>auto</code> to auto detect."
+msgstr "将出站流量绑定到指定接口。设为 <code>auto</code> 时自动检测。"
 
 #: htdocs/luci-static/resources/view/homeproxy/client.js:612
 #: htdocs/luci-static/resources/view/homeproxy/client.js:1097
@@ -3109,3 +3108,84 @@ msgstr "有效端口值"
 #: htdocs/luci-static/resources/homeproxy.js:328
 msgid "valid uuid"
 msgstr "有效 uuid"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:54
+msgid "Add a group rule"
+msgstr "添加分组规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "All remaining traffic"
+msgstr "其余所有流量"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:449
+msgid "Choose outbounds under Access Control → Group Rules. Turning this off keeps your saved rules."
+msgstr "在“访问控制 → 分组规则”中选择出站。关闭此选项会保留已保存的规则。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:138
+msgid "Duplicate rule set. The first enabled rule for each protocol wins."
+msgstr "规则集重复。每种协议只采用第一条匹配且已启用的规则。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:129
+msgid "Enter a rule-set name such as geoip-us or geosite-2ch."
+msgstr "请输入规则集名称，例如 geoip-us 或 geosite-2ch。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:121
+msgid "Enter a unique group name without leading or trailing spaces."
+msgstr "请输入唯一的分组名称，首尾不能有空格。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:125
+msgid "Use geoip-us for US IP addresses or geosite-2ch for 2ch domains. Omit the .srs extension. Sing-box checks new rule sets on Apply. See the HomeProxy log under Service Status for errors."
+msgstr "例如，使用 geoip-us 匹配美国 IP 地址，使用 geosite-2ch 匹配 2ch 域名。请省略 .srs 扩展名。应用设置时，sing-box 会检查新的规则集。如有错误，请查看“服务状态”中的 HomeProxy 日志。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+#: htdocs/luci-static/resources/view/homeproxy/client.js:114
+msgid "Fallback"
+msgstr "默认规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:42
+#: htdocs/luci-static/resources/view/homeproxy/client.js:448
+msgid "Group Rules"
+msgstr "分组规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:53
+msgid "Group rule"
+msgstr "分组规则"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "Locked"
+msgstr "已锁定"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:173
+#: htdocs/luci-static/resources/view/homeproxy/client.js:179
+msgid "Missing node. Using fallback."
+msgstr "节点不存在，使用默认节点。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:115
+msgid "Name"
+msgstr "名称"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:157
+#: htdocs/luci-static/resources/view/homeproxy/client.js:176
+msgid "Select an outbound"
+msgstr "请选择出站"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:56
+msgid "Sing-box checks the Direct Domain List, then the Proxy Domain List, then the first enabled rule matching the protocol and rule set. GeoSite requires a visible host name."
+msgstr "sing-box 依次检查直连域名列表、代理域名列表和下方已启用的规则，采用第一条协议和规则集均匹配的规则。匹配 GeoSite 需要可识别的域名。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:95
+#: htdocs/luci-static/resources/view/homeproxy/client.js:145
+msgid "TCP and UDP"
+msgstr "TCP 和 UDP"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:55
+msgid "The firewall bypasses mainland IPs before group matching. Existing proxy exceptions still apply. Groups only select an outbound for traffic that reaches sing-box."
+msgstr "防火墙在分组匹配前让中国大陆 IP 直连，已有的强制代理例外仍然生效。分组规则仅为进入 sing-box 的流量选择出站。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:57
+msgid "UDP routing is selected when a session starts. Other destinations using the same source IP and port may share that route."
+msgstr "UDP 路由在会话开始时确定。使用相同源 IP 和端口访问其他目标时，可能会沿用该路由。"
+
+#: htdocs/luci-static/resources/view/homeproxy/client.js:106
+msgid "Yes"
+msgstr "是"

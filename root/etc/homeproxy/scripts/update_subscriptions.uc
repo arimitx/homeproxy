@@ -8,9 +8,10 @@
 'use strict';
 
 import { md5 } from 'digest';
-import { open } from 'fs';
+import { open, stat, unlink } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import { getRoutingPolicy, groupActive } from 'routing_policy';
 
 import { urldecode, urlencode } from 'luci.http';
 
@@ -37,7 +38,8 @@ const allow_insecure = uci.get(uciconfig, ucisubscription, 'allow_insecure') || 
       user_agent = uci.get(uciconfig, ucisubscription, 'user_agent'),
       via_proxy = uci.get(uciconfig, ucisubscription, 'update_via_proxy') || '0';
 
-const routing_mode = uci.get(uciconfig, ucimain, 'routing_mode') || 'bypass_mainalnd_china';
+const policy = getRoutingPolicy(uci);
+const routing_mode = policy.mode;
 let main_node, main_udp_node;
 if (routing_mode !== 'custom') {
 	main_node = uci.get(uciconfig, ucimain, 'main_node') || 'nil';
@@ -561,6 +563,27 @@ function main() {
 		return false;
 	}
 
+	/* Refresh the live client if any referenced subscription changes in
+	 * place, disappears or returns under its previous section ID. */
+	const targets = {};
+	function track(id) {
+		if (!isEmpty(id) && !(id in ['direct-out', 'same', 'urltest']))
+			targets[id] = sprintf('%J', uci.get_all(uciconfig, id));
+	}
+	if (routing_mode === 'bypass_mainland_china' && via_proxy === '1') {
+		track(main_node);
+		track(main_udp_node);
+		if (main_node === 'urltest')
+			map(uci.get(uciconfig, ucimain, 'main_urltest_nodes') || [], track);
+		if (main_udp_node === 'urltest')
+			map(uci.get(uciconfig, ucimain, 'main_udp_urltest_nodes') || [], track);
+		if (policy.groups)
+			uci.foreach(uciconfig, 'group_rule', (rule) => {
+				if (groupActive(rule, policy.udp))
+					track(rule.node);
+			});
+	}
+
 	let added = 0, removed = 0;
 	uci.foreach(uciconfig, ucinode, (cfg) => {
 		/* Nodes created by the user */
@@ -600,19 +623,34 @@ function main() {
 		});
 	uci.commit(uciconfig);
 
-	let need_restart = (via_proxy !== '1');
+	/* A rejected reload leaves the saved nodes ahead of the running client.
+	 * Retry on the next update even if the subscription itself is identical. */
+	const pending = RUN_DIR + '/subscription-reload.pending';
+	let need_restart = (via_proxy !== '1') || !!stat(pending);
+	for (let id in keys(targets)) {
+		if (targets[id] !== sprintf('%J', uci.get_all(uciconfig, id))) {
+			need_restart = true;
+			log(sprintf('Active node %s changed, refreshing routes.', id));
+		}
+	}
 	if (!isEmpty(main_node)) {
 		const first_server = uci.get_first(uciconfig, ucinode);
 		if (first_server) {
 			let main_urltest_nodes;
 			if (main_node === 'urltest') {
-				main_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_urltest_nodes'), (v) => {
+				main_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_urltest_nodes') || [], (v) => {
 					if (!uci.get(uciconfig, v)) {
 						log(sprintf('Node %s is gone, removing from urltest list.', v));
 						return false;
 					}
 					return true;
 				});
+				if (routing_mode === 'bypass_mainland_china' && length(main_urltest_nodes) &&
+				    length(main_urltest_nodes) !== length(uci.get(uciconfig, ucimain, 'main_urltest_nodes'))) {
+					uci.set(uciconfig, ucimain, 'main_urltest_nodes', main_urltest_nodes);
+					uci.commit(uciconfig);
+					need_restart = true;
+				}
 			}
 
 			if ((main_node === 'urltest') ? !length(main_urltest_nodes) : !uci.get(uciconfig, main_node)) {
@@ -626,13 +664,19 @@ function main() {
 			if (!isEmpty(main_udp_node) && main_udp_node !== 'same') {
 				let main_udp_urltest_nodes;
 				if (main_udp_node === 'urltest') {
-					main_udp_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_udp_urltest_nodes'), (v) => {
+					main_udp_urltest_nodes = filter(uci.get(uciconfig, ucimain, 'main_udp_urltest_nodes') || [], (v) => {
 						if (!uci.get(uciconfig, v)) {
 							log(sprintf('Node %s is gone, removing from urltest list.', v));
 							return false;
 						}
 						return true;
 					});
+					if (routing_mode === 'bypass_mainland_china' && length(main_udp_urltest_nodes) &&
+					    length(main_udp_urltest_nodes) !== length(uci.get(uciconfig, ucimain, 'main_udp_urltest_nodes'))) {
+						uci.set(uciconfig, ucimain, 'main_udp_urltest_nodes', main_udp_urltest_nodes);
+						uci.commit(uciconfig);
+						need_restart = true;
+					}
 				}
 
 				if ((main_udp_node === 'urltest') ? !length(main_udp_urltest_nodes) : !uci.get(uciconfig, main_udp_node)) {
@@ -654,9 +698,14 @@ function main() {
 	}
 
 	if (need_restart) {
-		log('Restarting service...');
-		service_action('stop');
-		service_action('start');
+		const action = via_proxy === '1' ? 'reload' : 'start';
+		log(action === 'reload' ? 'Reloading service...' : 'Starting service...');
+		if (service_action(action) !== 0) {
+			open(pending, 'a')?.close();
+			log('Subscription saved but client activation failed. Check HomeProxy service status.');
+			return false;
+		}
+		unlink(pending);
 	}
 
 	log(sprintf('%s nodes added, %s removed.', added, removed));
@@ -665,13 +714,16 @@ function main() {
 
 if (!isEmpty(subscription_urls))
 	try {
-		call(main);
+		if (main() === false)
+			exit(1);
 	} catch(e) {
 		log('[FATAL ERROR] An error occurred during updating subscriptions:');
 		log(sprintf('%s: %s', e.type, e.message));
 		log(e.stacktrace[0].context);
 
-		log('Restarting service...');
-		service_action('stop');
-		service_action('start');
+		if (via_proxy !== '1') {
+			log('Starting service...');
+			service_action('start');
+		}
+		exit(1);
 	}
