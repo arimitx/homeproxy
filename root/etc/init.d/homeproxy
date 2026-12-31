@@ -29,6 +29,12 @@ log() {
 	echo -e "$(date "+%Y-%m-%d %H:%M:%S") [DAEMON] $*" >> "$LOG_PATH"
 }
 
+# rc.common registers the symlink target (homeproxy) at boot, but its
+# service_running helper queries the link name (S99homeproxy).
+service_running() {
+	procd_running "$CONF" "${1:-*}"
+}
+
 read_policy() {
 	local policy
 	policy="$(ucode -S "$HP_DIR/scripts/get_routing_policy.uc")" || return 1
@@ -105,33 +111,51 @@ check_group_cache() {
 	return "$result"
 }
 
+# On first boot the generator can run before PPPoE has supplied its DNS.
+# Give a configured WAN time to come up. Keep the existing DNS fallback
+# available on routers with a different uplink or a slow WAN.
+wait_for_group_wan() {
+	local status seconds=0
+	while [ "$seconds" -lt 20 ]; do
+		status="$(ubus call network.interface.wan status 2>/dev/null)" || return 0
+		[ "$(jsonfilter -s "$status" -e '@.up' 2>/dev/null)" = true ] && return 0
+		[ "$seconds" -ne 0 ] || log "Waiting for WAN before preparing group rule sets."
+		sleep 1
+		seconds=$((seconds + 1))
+	done
+	log "WAN is still down. Trying the configured DNS fallback."
+}
+
 prepare_group_client() {
 	local delay
 	mkdir -p "$RUN_DIR"
-	rm -f "$RUN_DIR/group-check.json" "$RUN_DIR/group-cache.next.db" "$RUN_DIR/sing-box-c.next.json"
-	if ! ucode -S "$HP_DIR/scripts/generate_client.uc" prepare 2>>"$LOG_PATH" ||
-	   ! "$PROG" check --config "$RUN_DIR/sing-box-c.next.json" --disable-color 2>>"$LOG_PATH"; then
-		log "Error: invalid group routing configuration."
-		rm -f "$RUN_DIR/group-check.json" "$RUN_DIR/sing-box-c.next.json"
-		return 1
+	if [ "$action" = boot ] && [ ! -s "$RUN_DIR/group-cache.db" ]; then
+		wait_for_group_wan
 	fi
 
-	if [ -f "$RUN_DIR/group-check.json" ]; then
-		for delay in 0 2 4; do
-			[ "$delay" = 0 ] || sleep "$delay"
-			if check_group_cache; then
-				rm -f "$RUN_DIR/group-check.json"
-				break
-			fi
-			# Only retry during a cold start. On Apply, keep the old client.
-			[ ! -f "$RUN_DIR/sing-box-c.json" ] || break
-		done
-		if [ -f "$RUN_DIR/group-check.json" ]; then
-			rm -f "$RUN_DIR/group-check.json" "$RUN_DIR/group-cache.next.db" "$RUN_DIR/sing-box-c.next.json"
-			return 1
+	for delay in 0 2 4; do
+		if [ "$delay" -ne 0 ]; then
+			log "Retrying group rule sets in $delay seconds with refreshed WAN settings."
+			sleep "$delay"
 		fi
-	fi
-	group_prepared=1
+		# Regenerate both configs so a retry uses the current WAN resolver.
+		# Preserve group-cache.db, including successful downloads so far.
+		rm -f "$RUN_DIR/group-check.json" "$RUN_DIR/group-cache.next.db" "$RUN_DIR/sing-box-c.next.json"
+		if ! ucode -S "$HP_DIR/scripts/generate_client.uc" prepare 2>>"$LOG_PATH" ||
+		   ! "$PROG" check --config "$RUN_DIR/sing-box-c.next.json" --disable-color 2>>"$LOG_PATH"; then
+			log "Error: invalid group routing configuration."
+			break
+		fi
+		if [ ! -f "$RUN_DIR/group-check.json" ] || check_group_cache; then
+			rm -f "$RUN_DIR/group-check.json"
+			group_prepared=1
+			return 0
+		fi
+		# On Apply, keep the active client and report the failure immediately.
+		[ ! -f "$RUN_DIR/sing-box-c.json" ] || break
+	done
+	rm -f "$RUN_DIR/group-check.json" "$RUN_DIR/group-cache.next.db" "$RUN_DIR/sing-box-c.next.json"
+	return 1
 }
 
 start_service() {
